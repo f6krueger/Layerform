@@ -24,7 +24,7 @@ part is ringed in layers, the layers are joined in quads, and the source's paint
 Install `dist/layerform-<version>.zip` (Edit > Preferences > Get Extensions > Install from Disk), or from a terminal:
 
     blender --command extension build --source-dir layerform --output-dir dist
-    blender --command extension install-file -r user_default -e dist/layerform-0.1.0.zip
+    blender --command extension install-file -r user_default -e dist/layerform-0.1.1.zip
 
 Select a mesh in Object Mode, open the sidebar (N) > **Layerform**, and press **Build**. The result is a new object
 named `<source>_layerform`. A body of ~1,200 vertices takes about a minute, mostly the flattening pass and the bake.
@@ -33,9 +33,9 @@ named `<source>_layerform`. A body of ~1,200 vertices takes about a minute, most
 
     blender -b model.blend -P cli/layerform_cli.py -- src=<object> out=<new object> preset=recommended save=out.blend
 
-Options: `h` `e` `levels` `maxlevel` `axis` `qcaps` `uv` `flat` `bake`, and the experimental `parts` `quads` `corners`
+Options: `h` `e` `levels` `maxlevel` `axis` `qcaps` `vary` `vary_step` `uv` `flat` `bake`, and the experimental `parts` `quads` `corners`
 `smooth` `relax` `lockz` (see the notes at the top of `layerform/core.py`). `preset=recommended` is
-`levels=3 e=0.02 axis=1 qcaps=1 uv=tubes`. `glb=out.glb` exports the result.
+`levels=3 e=0.02 axis=1 qcaps=1 uv=tubes vary=1 vary_step=0.25`. `glb=out.glb` exports the result.
 
 Check a result against its source:
 

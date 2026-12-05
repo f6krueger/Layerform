@@ -21,7 +21,12 @@ each of the fingers to hold the shape, essentially cutting each part out of any 
   quads=1: ring counts carried through splits so joins zip in quads (chords padded toward each child's own count).
     Off by default: at equal vertex counts it folded more quads and made more slivers than it saved at the joins.
   corners=<deg>: ring vertices snapped to the outline's facet corners. Off by default: no fewer folded quads.
-  Recommended: levels=3 e=0.02 axis=1 qcaps=1 uv=tubes.
+  vary=1 [vary_step=0.25] (Layerform 0.1.1, owner: "fix the armpit crease next"): the trunk-and-head part's rings each take
+    their own perimeter's vertex count, changed only when a quarter off. One count from the part's middle (about the
+    neck's) spread the shoulder rings so thin that the arm's top creased where it joined them. Kept: the crease gone;
+    slivers 230 -> 186, fold splits 776 -> 676, worst fit 6.4 -> 5.8 mm; triangles 1,094 -> 1,130 (the count changes
+    zip in triangles). vary_step 0.4: fewer triangles (1,004) but the worst fit 9.3 mm.
+  Recommended: levels=3 e=0.02 axis=1 qcaps=1 uv=tubes vary=1 vary_step=0.25.
   levels=n (owner, 2026-12-05: "taking base measurements and then building in layers from wide and narrow points and
   then it fills in with a second layer that does this. Then we could just select the layers and have greater or less
   definition"): the layers not every h but levelled - level 0 the measurements (the top and bottom, just above and below
@@ -58,7 +63,7 @@ from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 from mathutils.kdtree import KDTree
 
-RECOMMENDED = dict(levels=3, e=0.02, axis=1, qcaps=1, uv='tubes')
+RECOMMENDED = dict(levels=3, e=0.02, axis=1, qcaps=1, uv='tubes', vary=1, vary_step=0.25)
 
 
 def build(src, out, log=print, **opt):
@@ -85,6 +90,8 @@ def build(src, out, log=print, **opt):
     QUADS = int(OPT.get('quads', 0))  # (1: ring counts carried through splits so joins zip in quads; caps too)
     QCAPS = int(OPT.get('qcaps', QUADS))  # (1: caps end in quads round the tip, not a fan of triangles)
     CORNERS = float(OPT.get('corners', 0))  # (degrees: ring vertices snap to the outline's facet corners turning at least this; 0 off)
+    VARY_STEP = float(OPT.get('vary_step', 0.25))  # (with vary: a ring's count changes only when its own is this share off)
+    VARY = int(OPT.get('vary', 0))  # (1: a trunk-and-head ring's vertex count from its own perimeter, not the part's middle one)
     UVT = OPT.get('uv', 'smart') == 'tubes'  # (uv=tubes: seams down each part's back and round its ends, then unwrapped)
     WMAX, WSKIN, WH, WLAP = 30.0, 4.0, 12.0, 0.3  # (flatness ramps 1..WMAX; her skin, her pull, smoothing)
     RES = 2048
@@ -922,10 +929,22 @@ def build(src, out, log=print, **opt):
                 n = max(MINV, int(round(pers[len(pers) // 2] / E)))
                 n += n % 2
             S, T = centreline(t)
-            rs, prev, cross0 = [], None, False
+            rs, prev, cross0, ncur, seams = [], None, False, None, []
             for idx, (k, lev) in enumerate(tube_layers(t)):
-                r = station_ring(t, k, n, prev, bool(live_par), bool(live_kid), S, T, idx == 0)
+                nk = n
+                o_ = PO[run[k][0]][run[k][1]]
+                if VARY and o_['cross']:
+                    # (the trunk-and-head part runs from the crown to the armpits: one count from its middle perimeter
+                    # (about the neck's) spread its shoulder rings, four times as long, so thin they creased where they
+                    # met the arms. Each of its rings takes its own perimeter's count, kept until that is VARY_STEP off.)
+                    want = max(MINV, int(round(o_['per'] / E)))
+                    want += want % 2
+                    if ncur is None or abs(want - ncur) > max(2, VARY_STEP * ncur):
+                        ncur = want
+                    nk = ncur
+                r = station_ring(t, k, nk, prev, bool(live_par), bool(live_kid), S, T, idx == 0)
                 prev = r
+                seams.append(len(r['pts']) // 2 if r['cross'] else 0)
                 if idx == 0:
                     cross0 = r['cross']
                 CUR['level'], CUR['ring'] = lev, 1
@@ -933,7 +952,7 @@ def build(src, out, log=print, **opt):
                 CUR['ring'] = 0
                 nl[lev] += 1
             RINGS[t] = rs
-            SEAMCOL[t] = n // 2 if cross0 else 0
+            SEAMCOL[t] = seams
             tb['axis_end'] = -T[-1] if len(T) else -ZUP
             tb['axis_top'] = T[0] if len(T) else ZUP
             # (with QUADS: each child of a split takes its ring count from its share of this part's last ring, so the join
@@ -1002,8 +1021,8 @@ def build(src, out, log=print, **opt):
         if UVT:
             for t, rs in RINGS.items():
                 sc = SEAMCOL[t]
-                for A, B in zip(rs, rs[1:]):
-                    e = out.edges.get([A[sc % len(A)], B[sc % len(B)]])
+                for (A, B), sa, sb in zip(zip(rs, rs[1:]), sc, sc[1:]):
+                    e = out.edges.get([A[sa], B[sb]])
                     if e:
                         e.seam = True
                 for R in (rs[0], rs[-1]):

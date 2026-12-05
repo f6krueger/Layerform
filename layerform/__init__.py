@@ -10,7 +10,7 @@ from . import core
 bl_info = {  # (for Blender before 4.2, which reads this instead of blender_manifest.toml)
     "name": "Layerform",
     "author": "f6krueger",
-    "version": (0, 1, 0),
+    "version": (0, 1, 1),
     "blender": (4, 2, 0),
     "location": "3D Viewport > Sidebar > Layerform",
     "description": "Layered retopology: rings round each part of any model",
@@ -33,6 +33,8 @@ class LayerformSettings(bpy.types.PropertyGroup):
     axis: BoolProperty(name="Cut along each limb", default=True,
                        description="Limbs, hands and fingers cut square to their own middle line (trunk and head stay level)")
     qcaps: BoolProperty(name="Quad caps", default=True, description="Ends (fingertips, crown) finish in quads")
+    vary: BoolProperty(name="Trunk rings by size", default=True,
+                       description="Trunk and head rings take their own perimeter's vertex count (clears the armpit crease)")
     uv: EnumProperty(name="UVs", items=[('tubes', "Tube strips", "A strip per part, seams down its back"),
                                         ('smart', "Smart UV Project", "Blender's automatic unwrap")], default='tubes')
     flat: IntProperty(name="Flattening passes", description="Passes making quads flat while sliding along the source",
@@ -55,7 +57,8 @@ class LAYERFORM_OT_build(bpy.types.Operator):
     def execute(self, context):
         s = context.scene.layerform
         src = context.active_object
-        opt = dict(e=s.edge, axis=int(s.axis), qcaps=int(s.qcaps), uv=s.uv, flat=s.flat, bake=int(s.bake))
+        opt = dict(e=s.edge, axis=int(s.axis), qcaps=int(s.qcaps), vary=int(s.vary), vary_step=0.25, uv=s.uv, flat=s.flat,
+                   bake=int(s.bake))
         if s.mode == 'LEVELS':
             opt['levels'] = s.levels
         else:
@@ -95,6 +98,7 @@ class LAYERFORM_PT_panel(bpy.types.Panel):
         col.prop(s, "edge")
         col.prop(s, "axis")
         col.prop(s, "qcaps")
+        col.prop(s, "vary")
         col.prop(s, "uv")
         col.prop(s, "flat")
         col.prop(s, "bake")

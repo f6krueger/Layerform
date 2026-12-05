@@ -1,0 +1,121 @@
+"""Layerform: layered retopology for Blender.
+
+Select a mesh, open the sidebar (N) > Layerform, and press Build. The new mesh is built beside the source: the model
+cut into parts (the tubes its slices find), each part ringed in layers, the layers joined, the paint baked across.
+"""
+import bpy
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, PointerProperty
+from . import core
+
+bl_info = {  # (for Blender before 4.2, which reads this instead of blender_manifest.toml)
+    "name": "Layerform",
+    "author": "f6krueger",
+    "version": (0, 1, 0),
+    "blender": (4, 2, 0),
+    "location": "3D Viewport > Sidebar > Layerform",
+    "description": "Layered retopology: rings round each part of any model",
+    "category": "Mesh",
+}
+
+
+class LayerformSettings(bpy.types.PropertyGroup):
+    mode: EnumProperty(
+        name="Layers",
+        items=[('LEVELS', "Levelled", "Measurement layers first, then fill where the shape needs it, chosen per part"),
+               ('EVEN', "Even", "A layer every Spacing")],
+        default='LEVELS')
+    spacing: FloatProperty(name="Spacing", description="Even mode: the distance between layers",
+                           default=0.025, min=0.002, soft_max=0.1, unit='LENGTH')
+    edge: FloatProperty(name="Edge length", description="The spacing of vertices round each ring",
+                        default=0.02, min=0.002, soft_max=0.1, unit='LENGTH')
+    levels: IntProperty(name="Levels", description="Levelled mode: fill levels after the measurement layers",
+                        default=3, min=0, max=6)
+    axis: BoolProperty(name="Cut along each limb", default=True,
+                       description="Limbs, hands and fingers cut square to their own middle line (trunk and head stay level)")
+    qcaps: BoolProperty(name="Quad caps", default=True, description="Ends (fingertips, crown) finish in quads")
+    uv: EnumProperty(name="UVs", items=[('tubes', "Tube strips", "A strip per part, seams down its back"),
+                                        ('smart', "Smart UV Project", "Blender's automatic unwrap")], default='tubes')
+    flat: IntProperty(name="Flattening passes", description="Passes making quads flat while sliding along the source",
+                      default=1000, min=0, soft_max=3000)
+    bake: BoolProperty(name="Bake the source's maps", default=True,
+                       description="Colour, ORM and normal maps baked from the source onto the new UVs (needs Cycles)")
+
+
+class LAYERFORM_OT_build(bpy.types.Operator):
+    bl_idname = "layerform.build"
+    bl_label = "Build"
+    bl_description = "Build the layered retopology of the active mesh as a new object"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        o = context.active_object
+        return o is not None and o.type == 'MESH' and context.mode == 'OBJECT'
+
+    def execute(self, context):
+        s = context.scene.layerform
+        src = context.active_object
+        opt = dict(e=s.edge, axis=int(s.axis), qcaps=int(s.qcaps), uv=s.uv, flat=s.flat, bake=int(s.bake))
+        if s.mode == 'LEVELS':
+            opt['levels'] = s.levels
+        else:
+            opt['h'] = s.spacing
+        lines = []
+        def log(*a):
+            lines.append(' '.join(str(x) for x in a))
+            print('Layerform:', *a)
+        try:
+            ob = core.build(src, src.name + '_layerform', log=log, **opt)
+        except Exception as ex:  # (shown to the user, not swallowed)
+            self.report({'ERROR'}, f"Layerform failed: {ex}")
+            raise
+        for o in context.view_layer.objects:
+            o.select_set(False)
+        ob.select_set(True)
+        context.view_layer.objects.active = ob
+        mesh_line = next((l for l in lines if 'verts,' in l and 'quads' in l), '')
+        self.report({'INFO'}, f"Layerform: {ob.name} {mesh_line}")
+        return {'FINISHED'}
+
+
+class LAYERFORM_PT_panel(bpy.types.Panel):
+    bl_label = "Layerform"
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = "Layerform"
+
+    def draw(self, context):
+        s = context.scene.layerform
+        col = self.layout.column()
+        col.prop(s, "mode")
+        if s.mode == 'LEVELS':
+            col.prop(s, "levels")
+        else:
+            col.prop(s, "spacing")
+        col.prop(s, "edge")
+        col.prop(s, "axis")
+        col.prop(s, "qcaps")
+        col.prop(s, "uv")
+        col.prop(s, "flat")
+        col.prop(s, "bake")
+        col.separator()
+        col.operator("layerform.build", icon='MOD_REMESH')
+        o = context.active_object
+        if o and o.type == 'MESH' and 'level' in o.data.attributes:
+            col.separator()
+            col.label(text="Select by level: Object Data > Vertex Groups")
+
+
+classes = (LayerformSettings, LAYERFORM_OT_build, LAYERFORM_PT_panel)
+
+
+def register():
+    for c in classes:
+        bpy.utils.register_class(c)
+    bpy.types.Scene.layerform = PointerProperty(type=LayerformSettings)
+
+
+def unregister():
+    del bpy.types.Scene.layerform
+    for c in reversed(classes):
+        bpy.utils.unregister_class(c)

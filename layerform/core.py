@@ -60,6 +60,9 @@ maps still baked from the full source); sym=1 centres the source across y = 0 an
 comes out symmetric; bake_from=<object> bakes the maps from another object (a high) with the same shift and mirror, its
 normal map from its own surface when it has none. On the Ironstriders man (LOD1 sym=1 bake_from=LOD0): 7778 verts,
 the high's face and skin, no ORM (the high has none).
+0.1.4: sym smooths a 10 mm band down the middle (the halves met in a crease a normal bake showed as a line);
+uv=frontback and relayout() (front and back views for painting, see frontback_uvs); the cuts can no longer walk a
+non-manifold outline forever.
 Gates: art/models/src/gen/gates/<file>-<model>.json (CLAUDE.md).
 """
 import bpy, bmesh, sys, math, os
@@ -105,7 +108,7 @@ def build(src, out, log=print, **opt):
     VARY = int(OPT.get('vary', 0))  # (1: a trunk-and-head ring's vertex count from its own perimeter, not the part's middle one)
     UVT = OPT.get('uv', 'smart') == 'tubes'  # (uv=tubes: seams down each part's back and round its ends, then unwrapped)
     WMAX, WSKIN, WH, WLAP = 30.0, 4.0, 12.0, 0.3  # (flatness ramps 1..WMAX; her skin, her pull, smoothing)
-    RES = 2048
+    RES = int(OPT.get('res', 2048))  # (the baked maps' size in pixels)
     scene = bpy.context.scene
 
     if NAME in bpy.data.objects:
@@ -137,6 +140,24 @@ def build(src, out, log=print, **opt):
                 v.co.y -= cy
             bmesh.ops.symmetrize(b, input=b.verts[:] + b.edges[:] + b.faces[:], direction='Y', dist=1e-4)
             bmesh.ops.remove_doubles(b, verts=b.verts[:], dist=1e-6)
+            # (the two halves meet at an angle where the source was off the plane: a 10 mm band smoothed, fading out, the
+            # plane's own vertices kept on it. Measured on the man's high, the chest's midline fold (median / 90th pct):
+            # 50.8 / 94.7 deg plain, 6.0 / 19.7 with a 6 mm band x10, 3.3 / 7.7 with 10 mm x20 (the skin beside it 2.7 /
+            # 8.3); a normal bake showed the plain fold as a line. Snapping near-plane vertices onto it first measured
+            # better (1.1) but left faces in the plane that the mirror doubled - 644 non-manifold edges, and the cuts then
+            # walked forever: dropped)
+            BAND = 0.010
+            band = [v for v in b.verts if abs(v.co.y) < BAND]
+            for _ in range(20):
+                new = []
+                for v in band:
+                    nb = [e.other_vert(v).co for e in v.link_edges]
+                    p = v.co.lerp(sum(nb, Vector()) / len(nb), 0.5 * (1 - abs(v.co.y) / BAND))
+                    if abs(v.co.y) < 1e-7:
+                        p.y = 0.0
+                    new.append(p)
+                for v, p in zip(band, new):
+                    v.co = p
             b.to_mesh(c.data)
             b.free()
             TEMP.append(c)
@@ -240,7 +261,7 @@ def build(src, out, log=print, **opt):
                 if not nx:
                     break
                 prev, cur = cur, nx[0]
-                if cur == e0:
+                if cur == e0 or cur in seen:  # (cur in seen: a non-manifold source; never walk round forever)
                     break
                 seen.add(cur)
                 loop.append(cur)
@@ -885,7 +906,7 @@ def build(src, out, log=print, **opt):
                     if not nx:
                         break
                     prev, cur = cur, nx[0]
-                    if cur == e0:
+                    if cur == e0 or cur in seen:  # (a non-manifold source; never walk round forever)
                         break
                     seen.add(cur)
                     loop.append(cur)
@@ -1224,15 +1245,43 @@ def build(src, out, log=print, **opt):
         o.select_set(False)
     ob.select_set(True)
     bpy.context.view_layer.objects.active = ob
+    if OPT.get('uv') == 'frontback':
+        frontback_uvs(ob, log)
     bpy.ops.object.mode_set(mode='EDIT')
     bpy.ops.mesh.select_all(action='SELECT')
-    if UVT:
+    if OPT.get('uv') == 'frontback':
+        pass
+    elif UVT:
         # (each part a strip cut down its seam column, the joins and caps their own islands, packed)
         bpy.ops.uv.unwrap(method='ANGLE_BASED', margin=0.002)
         bpy.ops.uv.pack_islands(margin=0.003)
     else:
         bpy.ops.uv.smart_project(angle_limit=math.radians(66), island_margin=0.004, area_weight=0.0, correct_aspect=True)
     bpy.ops.object.mode_set(mode='OBJECT')
+    bake_maps(ob, bfrom, MAT, BAKE, bool(BFROM or PROXIED), RES, log)
+    for o in scene.objects:
+        o.select_set(False)
+    for o in scene.objects:
+        o.select_set(False)
+    for c in TEMP:
+        me_ = c.data
+        bpy.data.objects.remove(c)
+        bpy.data.meshes.remove(me_)
+    return ob
+
+
+def bake_maps(ob, bfrom, MAT, BAKE=1, surface_normal=False, RES=2048, log=print):
+    """Bake bfrom's maps (colour, ORM, normal, as its first material has them) onto ob's UVs, by rays from ob, into a new
+    material MAT (ob's materials replaced). surface_normal: a normal map baked from bfrom's own surface when it has none
+    (a high). Used by build() and relayout()."""
+    scene = bpy.context.scene
+    me = ob.data
+    me.materials.clear()
+    if MAT in bpy.data.materials:
+        bpy.data.materials.remove(bpy.data.materials[MAT])
+    for r in ('color', 'orm', 'normal'):
+        if f'{MAT}_{r}' in bpy.data.images:
+            bpy.data.images.remove(bpy.data.images[f'{MAT}_{r}'])
     srcmat = bfrom.material_slots[0].material if bfrom.material_slots else None
     if BAKE and srcmat and srcmat.use_nodes and any(n_.type == 'TEX_IMAGE' for n_ in srcmat.node_tree.nodes):
         texnodes = [n_ for n_ in srcmat.node_tree.nodes if n_.type == 'TEX_IMAGE']
@@ -1255,7 +1304,7 @@ def build(src, out, log=print, **opt):
         for n_ in mat.node_tree.nodes:
             if n_.type == 'TEX_IMAGE':
                 n_.image = newimg[role[n_.name]]
-        if (BFROM or PROXIED) and 'normal' not in newimg:
+        if surface_normal and 'normal' not in newimg:
             # (a bake source other than the cut one with no normal map - a high: its own surface baked into one, wired in)
             newimg['normal'] = img(f'{MAT}_normal', True, (0.5, 0.5, 1, 1))
             nt_ = mat.node_tree
@@ -1330,12 +1379,231 @@ def build(src, out, log=print, **opt):
     else:
         mat = bpy.data.materials.new(MAT)
         me.materials.append(mat)
-    for o in scene.objects:
+
+
+def frontback_uvs(ob, log=print, smooth=30, small=0.02, method=None):
+    """UVs in two pieces for painting: the front (facing +x) and the back, cut down the sides (over the crown, along the
+    inner legs, round each limb's side), each unwrapped (angle based) and then turned and scaled to how it looks from
+    the front or the back, upright, metres to metres: the front on the left of the image, the back on the right.
+    smooth: passes smoothing which way the skin faces before it is split, so the seam runs clean; small: a patch of one
+    side under this share of the faces is given to the side round it."""
+    me = ob.data
+    M = ob.matrix_world
+    R3 = M.to_3x3()
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    bm.verts.ensure_lookup_table()
+    bm.faces.ensure_lookup_table()
+    nx = np.array([(R3 @ v.normal).normalized().x for v in bm.verts])
+    nbr = [np.array([e.other_vert(v).index for e in v.link_edges]) for v in bm.verts]
+    for _ in range(smooth):
+        nx = 0.5 * nx + 0.5 * np.array([nx[n].mean() if len(n) else nx[i] for i, n in enumerate(nbr)])
+    lab = np.array([1 if nx[[v.index for v in f.verts]].mean() >= 0 else 0 for f in bm.faces])
+    fn = [[g.index for e in f.edges for g in e.link_faces if g is not f] for f in bm.faces]
+    def comps():
+        seen = np.full(len(lab), -1)
+        cs = []
+        for f0 in range(len(lab)):
+            if seen[f0] >= 0:
+                continue
+            st, c = [f0], []
+            seen[f0] = len(cs)
+            while st:
+                f = st.pop()
+                c.append(f)
+                for g in fn[f]:
+                    if seen[g] < 0 and lab[g] == lab[f0]:
+                        seen[g] = len(cs)
+                        st.append(g)
+            cs.append(c)
+        return cs
+    for _ in range(10):  # (small patches handed to the side round them, until two sides remain or nothing changes)
+        cs = comps()
+        flip = [c for c in cs if len(c) < small * len(lab)]
+        if not flip:
+            break
+        for c in flip:
+            lab[c] = 1 - lab[c[0]]
+    cs = comps()
+    for e in bm.edges:
+        lf = e.link_faces
+        e.seam = bool(len(lf) == 2 and lab[lf[0].index] != lab[lf[1].index])
+    bm.to_mesh(me)
+    bm.free()
+    log('front/back:', len(cs), 'pieces', sorted((len(c) for c in cs), reverse=True)[:6], 'faces')
+    # (unwrapped along the seams)
+    for o in bpy.context.scene.objects:
         o.select_set(False)
-    for o in scene.objects:
-        o.select_set(False)
-    for c in TEMP:
-        me_ = c.data
-        bpy.data.objects.remove(c)
-        bpy.data.meshes.remove(me_)
+    ob.select_set(True)
+    bpy.context.view_layer.objects.active = ob
+    if not me.uv_layers:
+        me.uv_layers.new(name='UVMap')
+    bpy.ops.object.mode_set(mode='EDIT')
+    bpy.ops.mesh.select_all(action='SELECT')
+    METHOD = method or os.environ.get('LAYERFORM_FB_METHOD', 'PROJECT')
+    if METHOD == 'PROJECT':
+        # (each loop's UV its vertex as seen from the front (y, z) or the back (-y, z); relaxed below)
+        bpy.ops.object.mode_set(mode='OBJECT')
+        uvl0 = me.uv_layers.active.data
+        Wv = [M @ v.co for v in me.vertices]
+        for c in cs:
+            fr_ = lab[c[0]] == 1
+            for f in c:
+                for li in me.polygons[f].loop_indices:
+                    p_ = Wv[me.loops[li].vertex_index]
+                    uvl0[li].uv = (p_.y if fr_ else -p_.y, p_.z)
+        RELAX_IT = int(os.environ.get('LAYERFORM_FB_RELAX', '200'))
+        if RELAX_IT:
+            bpy.ops.object.mode_set(mode='EDIT')
+            bpy.ops.mesh.select_all(action='SELECT')
+            bpy.ops.uv.select_all(action='SELECT')
+            bpy.ops.uv.minimize_stretch(iterations=RELAX_IT)
+            bpy.ops.object.mode_set(mode='OBJECT')
+    else:
+        bpy.ops.uv.unwrap(method=METHOD, margin=0.0)
+        bpy.ops.object.mode_set(mode='OBJECT')
+    # (spots the front or back view cannot lay flat - a hand seen edge-on - cut out as their own islands: the flipped
+    # faces, grown a few rings within their piece, unwrapped by minimum stretch (no flips), set in a row under the two views at true size)
+    uvl = me.uv_layers.active.data
+    def area2(f):
+        P = np.array([uvl[li].uv[:] for li in me.polygons[f].loop_indices])
+        return 0.5 * np.sum(P[:, 0] * np.roll(P[:, 1], -1) - np.roll(P[:, 0], -1) * P[:, 1])
+    patches = []
+    if METHOD == 'PROJECT':
+        flipped = {f for f in range(len(lab)) if area2(f) <= 0}
+        grow = set(flipped)
+        for _ in range(3):
+            grow |= {g for f in grow for g in fn[f] if lab[g] == lab[f]}
+        seen = set()
+        for f0 in sorted(grow):
+            if f0 in seen:
+                continue
+            st, c = [f0], []
+            seen.add(f0)
+            while st:
+                f = st.pop()
+                c.append(f)
+                for g in fn[f]:
+                    if g in grow and g not in seen and lab[g] == lab[f0]:
+                        seen.add(g)
+                        st.append(g)
+            patches.append(c)
+        inpatch = {f: k for k, c in enumerate(patches) for f in c}
+        if patches:
+            bm = bmesh.new()
+            bm.from_mesh(me)
+            for e in bm.edges:
+                lf = e.link_faces
+                if len(lf) == 2 and inpatch.get(lf[0].index, -1) != inpatch.get(lf[1].index, -1):
+                    e.seam = True
+            bm.to_mesh(me)
+            bm.free()
+            bpy.ops.object.mode_set(mode='EDIT')
+            bpy.ops.mesh.select_mode(type='FACE')
+            bpy.ops.mesh.select_all(action='DESELECT')
+            be = bmesh.from_edit_mesh(me)
+            be.faces.ensure_lookup_table()
+            for f in inpatch:
+                be.faces[f].select_set(True)
+            be.select_flush_mode()
+            bmesh.update_edit_mesh(me)
+            bpy.ops.uv.unwrap(method='MINIMUM_STRETCH', margin=0.0)  # (angle based folded 53 of the hands' 538 faces)
+            bpy.ops.mesh.select_all(action='SELECT')
+            bpy.ops.object.mode_set(mode='OBJECT')
+            uvl = me.uv_layers.active.data
+        cs = [[f for f in c if f not in inpatch] for c in cs]
+        log('front/back:', len(flipped), 'faces the views fold;', len(patches), 'spots cut out as their own islands',
+            sorted((len(c) for c in patches), reverse=True)[:8])
+    # (each piece turned, scaled and moved onto its view: front (y, z), back (-y, z), seen upright; a spot turned to its
+    # view and scaled to its true size)
+    W = np.array([(M @ v.co)[:] for v in me.vertices])
+    pieces = []
+    for kind, c in [('view', c) for c in cs if c] + [('spot', c) for c in patches]:
+        loops = [li for f in c for li in me.polygons[f].loop_indices]
+        U = np.array([uvl[li].uv[:] for li in loops])
+        P = W[[me.loops[li].vertex_index for li in loops]]
+        front = bool(lab[c[0]] == 1)
+        Q = np.stack([P[:, 1] if front else -P[:, 1], P[:, 2]], 1)
+        mu, mq = U.mean(0), Q.mean(0)
+        A, B = U - mu, Q - mq
+        u_, sv, vt = np.linalg.svd(A.T @ B)
+        D = np.diag([1, np.sign(np.linalg.det(vt.T @ u_.T))])
+        Rr = vt.T @ D @ u_.T
+        if kind == 'view':
+            sc = (sv * np.diag(D)).sum() / (A ** 2).sum()
+        else:
+            a3 = sum(me.polygons[f].area for f in c) * (M.to_scale()[0] ** 2)
+            a2 = abs(sum(area2(f) for f in c))
+            sc = math.sqrt(a3 / a2) if a2 > 0 else 1.0
+        X = (sc * (Rr @ A.T)).T + (mq if kind == 'view' else 0)
+        pieces.append([kind, front, loops, X])
+    gap = 0.03
+    fr = [p for p in pieces if p[0] == 'view' and p[1]]
+    bk = [p for p in pieces if p[0] == 'view' and not p[1]]
+    sp = [p for p in pieces if p[0] == 'spot']
+    def box(ps):
+        X = np.concatenate([p[3] for p in ps])
+        return X.min(0), X.max(0)
+    (f0, f1), (b0, b1) = box(fr), box(bk)
+    z0 = min(f0[1], b0[1])
+    for p in fr:
+        p[3] = p[3] - [f0[0], z0]
+    for p in bk:
+        p[3] = p[3] - [b0[0] - (f1[0] - f0[0]) - gap, z0]
+    x = 0.0
+    for p in sorted(sp, key=lambda p: -(p[3][:, 1].max() - p[3][:, 1].min())):
+        lo, hi = p[3].min(0), p[3].max(0)
+        p[3] = p[3] - lo + [x, -gap - (hi[1] - lo[1])]
+        x += hi[0] - lo[0] + gap
+    X = np.concatenate([p[3] for p in pieces])
+    lo = X.min(0)
+    span = (X.max(0) - lo).max()
+    m = 0.01
+    for p in pieces:
+        for li, xy in zip(p[2], (p[3] - lo) / span * (1 - 2 * m) + m):
+            uvl[li].uv = xy
+    log('front/back UVs: front', round(float(f1[0] - f0[0]), 3), 'm wide, back', round(float(b1[0] - b0[0]), 3),
+        'm;', len(sp), 'spots; image spans', round(float(span), 3), 'm')
+
+
+def relayout(obj, bake_from=None, mat=None, uv='frontback', res=2048, log=print):
+    """New UVs on an existing mesh (uv='frontback') and its maps baked again from bake_from (default: the object's own
+    current material, by a copy of it kept as the bake source). Returns the object."""
+    ob = obj if not isinstance(obj, str) else bpy.data.objects[obj]
+    if bpy.context.object and bpy.context.object.mode != 'OBJECT':
+        bpy.ops.object.mode_set(mode='OBJECT')
+    tmp = None
+    if bake_from:
+        bfrom = bake_from if not isinstance(bake_from, str) else bpy.data.objects[bake_from]
+    else:
+        # (the object as it is now, paint and all, kept aside as the source)
+        bfrom = tmp = ob.copy()
+        tmp.data = ob.data.copy()
+        bpy.context.scene.collection.objects.link(tmp)
+        for i, m_ in enumerate(ob.data.materials):
+            tmp.data.materials[i] = m_.copy() if m_ else None
+    MATN = mat or (ob.name + '-mat')
+    for m_ in bfrom.data.materials:  # (the source's images kept clear of the names the new ones take)
+        for n_ in (m_.node_tree.nodes if m_ and m_.use_nodes else []):
+            if n_.type == 'TEX_IMAGE' and n_.image and n_.image.name.startswith(MATN + '_'):
+                n_.image.name = n_.image.name + '-was'
+    if uv == 'frontback':
+        frontback_uvs(ob, log)
+    hidden = (bfrom.hide_get(), bfrom.hide_viewport, bfrom.hide_render)
+    bfrom.hide_set(False)
+    bfrom.hide_viewport = bfrom.hide_render = False
+    try:
+        bake_maps(ob, bfrom, MATN, 1, bool(bake_from), res, log)
+    finally:
+        if tmp:
+            me_ = tmp.data
+            mats = [m_ for m_ in me_.materials if m_]
+            bpy.data.objects.remove(tmp)
+            bpy.data.meshes.remove(me_)
+            for m_ in mats:
+                if m_.users == 0:
+                    bpy.data.materials.remove(m_)
+        else:
+            bfrom.hide_set(hidden[0])
+            bfrom.hide_viewport, bfrom.hide_render = hidden[1], hidden[2]
     return ob

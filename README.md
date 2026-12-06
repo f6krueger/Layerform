@@ -20,18 +20,24 @@ part is ringed in layers, the layers are joined in quads, and the source's paint
    part, with seams down its back. The source's colour, ORM and normal maps are baked onto them.
 
 *Make symmetric* (`sym=1`) centres the source across Y = 0 and mirrors its left half onto its right before anything is
-cut. *Bake from* (`bake_from=<object>`) bakes the maps from another mesh, such as the high-poly original of a low, with
+cut, smoothing a 10 mm band down the middle so the halves meet without a crease. *Bake from* (`bake_from=<object>`) bakes the maps from another mesh, such as the high-poly original of a low, with
 its normal map taken from that mesh's own surface when it has none.
 *Quick* (`proxy=<n>`) cuts a dense source, such as a 270k-vertex scan, from a copy decimated to about *n* vertices and
 bakes from the full one: on a 272k-vertex body, 8 minutes against over an hour. The cuts walk every edge of the source,
 so their time grows with its density; the rings are spaced by *Edge length*, not by the source, so little is lost.
+
+*UVs: Front/back (for painting)* (`uv=frontback`) cuts the model down its sides into a front and a back and lays each out
+as that view of the model, upright, side by side, so the texture reads like a character sheet. Spots the views can't lay
+flat (a hand seen edge-on) are cut out as small islands in a row underneath, at true size. **Relayout front/back** does
+the same to an existing mesh and bakes its maps again (from *Bake from*, or from its own paint); from the command line,
+`obj=<object> uv=frontback [bake_from=<high>]`.
 
 ## The add-on
 
 Install `dist/layerform-<version>.zip` (Edit > Preferences > Get Extensions > Install from Disk), or from a terminal:
 
     blender --command extension build --source-dir layerform --output-dir dist
-    blender --command extension install-file -r user_default -e dist/layerform-0.1.3.zip
+    blender --command extension install-file -r user_default -e dist/layerform-0.1.4.zip
 
 Select a mesh in Object Mode, open the sidebar (N) > **Layerform**, and press **Build**. The result is a new object
 named `<source>_layerform`. A body of ~1,200 vertices takes about a minute, mostly the flattening pass and the bake.

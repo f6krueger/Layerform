@@ -10,7 +10,7 @@ from . import core
 bl_info = {  # (for Blender before 4.2, which reads this instead of blender_manifest.toml)
     "name": "Layerform",
     "author": "f6krueger",
-    "version": (0, 1, 3),
+    "version": (0, 1, 4),
     "blender": (4, 2, 0),
     "location": "3D Viewport > Sidebar > Layerform",
     "description": "Layered retopology: rings round each part of any model",
@@ -40,6 +40,9 @@ class LayerformSettings(bpy.types.PropertyGroup):
     vary: BoolProperty(name="Trunk rings by size", default=True,
                        description="Trunk and head rings take their own perimeter's vertex count (clears the armpit crease)")
     uv: EnumProperty(name="UVs", items=[('tubes', "Tube strips", "A strip per part, seams down its back"),
+                                        ('frontback', "Front/back (for painting)",
+                                         "Two pieces cut down the sides, laid out as the front and back views; spots "
+                                         "the views can't lay flat (hands) as small islands underneath"),
                                         ('smart', "Smart UV Project", "Blender's automatic unwrap")], default='tubes')
     flat: IntProperty(name="Flattening passes", description="Passes making quads flat while sliding along the source",
                       default=1000, min=0, soft_max=3000)
@@ -99,6 +102,31 @@ class LAYERFORM_OT_build(bpy.types.Operator):
         return {'FINISHED'}
 
 
+class LAYERFORM_OT_relayout(bpy.types.Operator):
+    bl_idname = "layerform.relayout"
+    bl_label = "Relayout front/back"
+    bl_description = ("New front/back UVs on the active mesh and its maps baked again: from Bake from if set, otherwise "
+                      "from the mesh's own current paint")
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        o = context.active_object
+        return o is not None and o.type == 'MESH' and context.mode == 'OBJECT'
+
+    def execute(self, context):
+        s = context.scene.layerform
+        ob = context.active_object
+        bf = s.bake_from if s.bake_from and s.bake_from != ob else None
+        try:
+            core.relayout(ob, bake_from=bf, uv='frontback', log=lambda *a: print('Layerform:', *a))
+        except Exception as ex:
+            self.report({'ERROR'}, f"Layerform relayout failed: {ex}")
+            raise
+        self.report({'INFO'}, f"Layerform: {ob.name} relaid out front/back")
+        return {'FINISHED'}
+
+
 class LAYERFORM_PT_panel(bpy.types.Panel):
     bl_label = "Layerform"
     bl_space_type = 'VIEW_3D'
@@ -128,13 +156,14 @@ class LAYERFORM_PT_panel(bpy.types.Panel):
             col.prop(s, "bake_from")
         col.separator()
         col.operator("layerform.build", icon='MOD_REMESH')
+        col.operator("layerform.relayout", icon='UV')
         o = context.active_object
         if o and o.type == 'MESH' and 'level' in o.data.attributes:
             col.separator()
             col.label(text="Select by level: Object Data > Vertex Groups")
 
 
-classes = (LayerformSettings, LAYERFORM_OT_build, LAYERFORM_PT_panel)
+classes = (LayerformSettings, LAYERFORM_OT_build, LAYERFORM_OT_relayout, LAYERFORM_PT_panel)
 
 
 def register():

@@ -19,12 +19,16 @@ part is ringed in layers, the layers are joined in quads, and the source's paint
    flat while sliding along the source's surface, and quads still bent past 5° are split in two. UVs are one strip per
    part, with seams down its back. The source's colour, ORM and normal maps are baked onto them.
 
+*Make symmetric* (`sym=1`) centres the source across Y = 0 and mirrors its left half onto its right before anything is
+cut. *Bake from* (`bake_from=<object>`) bakes the maps from another mesh, such as the high-poly original of a low, with
+its normal map taken from that mesh's own surface when it has none.
+
 ## The add-on
 
 Install `dist/layerform-<version>.zip` (Edit > Preferences > Get Extensions > Install from Disk), or from a terminal:
 
     blender --command extension build --source-dir layerform --output-dir dist
-    blender --command extension install-file -r user_default -e dist/layerform-0.1.1.zip
+    blender --command extension install-file -r user_default -e dist/layerform-0.1.2.zip
 
 Select a mesh in Object Mode, open the sidebar (N) > **Layerform**, and press **Build**. The result is a new object
 named `<source>_layerform`. A body of ~1,200 vertices takes about a minute, mostly the flattening pass and the bake.
@@ -33,7 +37,7 @@ named `<source>_layerform`. A body of ~1,200 vertices takes about a minute, most
 
     blender -b model.blend -P cli/layerform_cli.py -- src=<object> out=<new object> preset=recommended save=out.blend
 
-Options: `h` `e` `levels` `maxlevel` `axis` `qcaps` `vary` `vary_step` `uv` `flat` `bake`, and the experimental `parts` `quads` `corners`
+Options: `h` `e` `levels` `maxlevel` `axis` `qcaps` `vary` `vary_step` `uv` `flat` `bake` `sym` `bake_from`, and the experimental `parts` `quads` `corners`
 `smooth` `relax` `lockz` (see the notes at the top of `layerform/core.py`). `preset=recommended` is
 `levels=3 e=0.02 axis=1 qcaps=1 uv=tubes vary=1 vary_step=0.25`. `glb=out.glb` exports the result.
 

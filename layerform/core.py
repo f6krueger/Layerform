@@ -54,12 +54,17 @@ each of the fingers to hold the shape, essentially cutting each part out of any 
      pulling the mesh out to it so nothing thins; flat=<passes>, 0 skips it); quads still folded past 4.5 degrees split
      (the gates' 5), smooth shaded;
   6. the source's maps (colour, ORM, normal, as its first material has them) baked onto new UVs.
+Options added in 0.1.2 (off by default; a default build is unchanged, checked on man_LOD1_sym: same 7781 verts, faces
+and fit): sym=1 centres the source across y = 0 and mirrors its left half onto its right before step 1, so any model
+comes out symmetric; bake_from=<object> bakes the maps from another object (a high) with the same shift and mirror, its
+normal map from its own surface when it has none. On the Ironstriders man (LOD1 sym=1 bake_from=LOD0): 7778 verts,
+the high's face and skin, no ORM (the high has none).
 Gates: art/models/src/gen/gates/<file>-<model>.json (CLAUDE.md).
 """
 import bpy, bmesh, sys, math, os
 import numpy as np
 from collections import defaultdict
-from mathutils import Vector
+from mathutils import Vector, Matrix
 from mathutils.bvhtree import BVHTree
 from mathutils.kdtree import KDTree
 
@@ -77,6 +82,9 @@ def build(src, out, log=print, **opt):
     E = float(OPT.get('e', 0.025))
     MAT = OPT.get('mat', NAME + '-mat')
     BAKE = int(OPT.get('bake', 1))  # (bake the source's maps onto the new UVs; 0 skips it)
+    SYMO = int(OPT.get('sym', 0))  # (1: the source centred across y = 0 and its left half (+y) mirrored onto its right first)
+    BFROM = OPT.get('bake_from') or None  # (an object to bake the maps from instead of the source, e.g. the high; its normal
+    # map is baked from its own surface when it has none)
     MINV = 4
     LEVELS = int(OPT.get('levels', 0))  # (0: even layers every h; n: levelled layers, level 0 the measurements, 1..n the fill)
     MAXLEVEL = int(OPT.get('maxlevel', LEVELS))  # (build with the layers up to this level only)
@@ -107,6 +115,32 @@ def build(src, out, log=print, **opt):
 
     # ---- the source, world space, triangles
     src = SRC if not isinstance(SRC, str) else bpy.data.objects[SRC]
+    bfrom = bpy.data.objects[BFROM] if BFROM else src
+    TEMP = []
+    if SYMO:
+        # (a symmetric copy, world space: centred on y = 0 by the source's mean, then its left half mirrored onto its right
+        # with its UVs, as Ironstriders' sym-base.py; a bake_from object gets the same shift and mirror, so both line up)
+        cy = float(np.mean([(src.matrix_world @ v.co).y for v in src.data.vertices]))
+        def symcopy(o):
+            c = o.copy()
+            c.data = o.data.copy()
+            scene.collection.objects.link(c)
+            c.data.transform(o.matrix_world)
+            c.matrix_world = Matrix.Identity(4)
+            b = bmesh.new()
+            b.from_mesh(c.data)
+            for v in b.verts:
+                v.co.y -= cy
+            bmesh.ops.symmetrize(b, input=b.verts[:] + b.edges[:] + b.faces[:], direction='Y', dist=1e-4)
+            bmesh.ops.remove_doubles(b, verts=b.verts[:], dist=1e-6)
+            b.to_mesh(c.data)
+            b.free()
+            TEMP.append(c)
+            return c
+        src0 = src
+        src = symcopy(src)
+        bfrom = symcopy(bfrom) if BFROM else src
+        log('symmetrized', src0.name, 'centred by', round(-cy * 1000, 2), 'mm', '(and ' + BFROM + ')' if BFROM else '')
     bm = bmesh.new()
     if SMOOTH:
         # (the surface the low-poly implies: the source subdivided smooth, sliced instead of its facets, so the rings come
@@ -1169,7 +1203,7 @@ def build(src, out, log=print, **opt):
     else:
         bpy.ops.uv.smart_project(angle_limit=math.radians(66), island_margin=0.004, area_weight=0.0, correct_aspect=True)
     bpy.ops.object.mode_set(mode='OBJECT')
-    srcmat = src.material_slots[0].material if src.material_slots else None
+    srcmat = bfrom.material_slots[0].material if bfrom.material_slots else None
     if BAKE and srcmat and srcmat.use_nodes and any(n_.type == 'TEX_IMAGE' for n_ in srcmat.node_tree.nodes):
         texnodes = [n_ for n_ in srcmat.node_tree.nodes if n_.type == 'TEX_IMAGE']
         role = {}
@@ -1191,9 +1225,18 @@ def build(src, out, log=print, **opt):
         for n_ in mat.node_tree.nodes:
             if n_.type == 'TEX_IMAGE':
                 n_.image = newimg[role[n_.name]]
+        if BFROM and 'normal' not in newimg:
+            # (a bake source with no normal map - a high: its own surface baked into one, wired into the new material)
+            newimg['normal'] = img(f'{MAT}_normal', True, (0.5, 0.5, 1, 1))
+            nt_ = mat.node_tree
+            tn = nt_.nodes.new('ShaderNodeTexImage')
+            tn.image = newimg['normal']
+            nm = nt_.nodes.new('ShaderNodeNormalMap')
+            nt_.links.new(tn.outputs['Color'], nm.inputs['Color'])
+            nt_.links.new(nm.outputs['Normal'], next(n_ for n_ in nt_.nodes if n_.type == 'BSDF_PRINCIPLED').inputs['Normal'])
         me.materials.append(mat)
-        bsrc = src.copy()
-        bsrc.data = src.data.copy()
+        bsrc = bfrom.copy()
+        bsrc.data = bfrom.data.copy()
         scene.collection.objects.link(bsrc)
         bmat = srcmat.copy()
         bsrc.data.materials.clear()
@@ -1261,4 +1304,8 @@ def build(src, out, log=print, **opt):
         o.select_set(False)
     for o in scene.objects:
         o.select_set(False)
+    for c in TEMP:
+        me_ = c.data
+        bpy.data.objects.remove(c)
+        bpy.data.meshes.remove(me_)
     return ob

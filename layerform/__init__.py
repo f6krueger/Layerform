@@ -10,12 +10,16 @@ from . import core
 bl_info = {  # (for Blender before 4.2, which reads this instead of blender_manifest.toml)
     "name": "Layerform",
     "author": "f6krueger",
-    "version": (0, 1, 1),
+    "version": (0, 1, 2),
     "blender": (4, 2, 0),
     "location": "3D Viewport > Sidebar > Layerform",
     "description": "Layered retopology: rings round each part of any model",
     "category": "Mesh",
 }
+
+
+def _is_mesh(self, o):
+    return o.type == 'MESH'
 
 
 class LayerformSettings(bpy.types.PropertyGroup):
@@ -41,6 +45,11 @@ class LayerformSettings(bpy.types.PropertyGroup):
                       default=1000, min=0, soft_max=3000)
     bake: BoolProperty(name="Bake the source's maps", default=True,
                        description="Colour, ORM and normal maps baked from the source onto the new UVs (needs Cycles)")
+    sym: BoolProperty(name="Make symmetric", default=False,
+                      description="Centre the source across Y = 0 and mirror its left half (+Y) onto its right first")
+    bake_from: PointerProperty(name="Bake from", type=bpy.types.Object, poll=_is_mesh,
+                               description="Bake the maps from this mesh instead of the source (e.g. the high); "
+                                           "its own surface gives the normal map when it has none")
 
 
 class LAYERFORM_OT_build(bpy.types.Operator):
@@ -58,7 +67,9 @@ class LAYERFORM_OT_build(bpy.types.Operator):
         s = context.scene.layerform
         src = context.active_object
         opt = dict(e=s.edge, axis=int(s.axis), qcaps=int(s.qcaps), vary=int(s.vary), vary_step=0.25, uv=s.uv, flat=s.flat,
-                   bake=int(s.bake))
+                   bake=int(s.bake), sym=int(s.sym))
+        if s.bake and s.bake_from and s.bake_from != src:
+            opt['bake_from'] = s.bake_from.name
         if s.mode == 'LEVELS':
             opt['levels'] = s.levels
         else:
@@ -101,7 +112,10 @@ class LAYERFORM_PT_panel(bpy.types.Panel):
         col.prop(s, "vary")
         col.prop(s, "uv")
         col.prop(s, "flat")
+        col.prop(s, "sym")
         col.prop(s, "bake")
+        if s.bake:
+            col.prop(s, "bake_from")
         col.separator()
         col.operator("layerform.build", icon='MOD_REMESH')
         o = context.active_object

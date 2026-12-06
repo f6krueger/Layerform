@@ -10,7 +10,7 @@ from . import core
 bl_info = {  # (for Blender before 4.2, which reads this instead of blender_manifest.toml)
     "name": "Layerform",
     "author": "f6krueger",
-    "version": (0, 1, 2),
+    "version": (0, 1, 3),
     "blender": (4, 2, 0),
     "location": "3D Viewport > Sidebar > Layerform",
     "description": "Layered retopology: rings round each part of any model",
@@ -45,6 +45,11 @@ class LayerformSettings(bpy.types.PropertyGroup):
                       default=1000, min=0, soft_max=3000)
     bake: BoolProperty(name="Bake the source's maps", default=True,
                        description="Colour, ORM and normal maps baked from the source onto the new UVs (needs Cycles)")
+    proxy: BoolProperty(name="Quick (cut a decimated copy)", default=False,
+                        description="A dense source (a high) is cut from a copy decimated to Proxy vertices: much faster; "
+                                    "the maps are still baked from the full source")
+    proxy_verts: IntProperty(name="Proxy vertices", default=25000, min=2000, soft_max=100000,
+                             description="The decimated copy's vertex count")
     sym: BoolProperty(name="Make symmetric", default=False,
                       description="Centre the source across Y = 0 and mirror its left half (+Y) onto its right first")
     bake_from: PointerProperty(name="Bake from", type=bpy.types.Object, poll=_is_mesh,
@@ -68,6 +73,8 @@ class LAYERFORM_OT_build(bpy.types.Operator):
         src = context.active_object
         opt = dict(e=s.edge, axis=int(s.axis), qcaps=int(s.qcaps), vary=int(s.vary), vary_step=0.25, uv=s.uv, flat=s.flat,
                    bake=int(s.bake), sym=int(s.sym))
+        if s.proxy:
+            opt['proxy'] = s.proxy_verts
         if s.bake and s.bake_from and s.bake_from != src:
             opt['bake_from'] = s.bake_from.name
         if s.mode == 'LEVELS':
@@ -113,6 +120,9 @@ class LAYERFORM_PT_panel(bpy.types.Panel):
         col.prop(s, "uv")
         col.prop(s, "flat")
         col.prop(s, "sym")
+        col.prop(s, "proxy")
+        if s.proxy:
+            col.prop(s, "proxy_verts")
         col.prop(s, "bake")
         if s.bake:
             col.prop(s, "bake_from")

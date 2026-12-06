@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "layerform"
-version = "0.1.2"
+version = "0.1.3"
 name = "Layerform"
 tagline = "Layered retopology: rings round each part of any model"
 maintainer = "f6krueger"

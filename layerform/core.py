@@ -54,8 +54,9 @@ each of the fingers to hold the shape, essentially cutting each part out of any 
      pulling the mesh out to it so nothing thins; flat=<passes>, 0 skips it); quads still folded past 4.5 degrees split
      (the gates' 5), smooth shaded;
   6. the source's maps (colour, ORM, normal, as its first material has them) baked onto new UVs.
-Options added in 0.1.2 (off by default; a default build is unchanged, checked on man_LOD1_sym: same 7781 verts, faces
-and fit): sym=1 centres the source across y = 0 and mirrors its left half onto its right before step 1, so any model
+Options added in 0.1.2 and 0.1.3 (off by default; a default build is unchanged, checked on man_LOD1_sym: same 7781 verts, faces
+and fit): proxy=<n> cuts a copy decimated to about n vertices when the source has more (a high: much faster, the
+maps still baked from the full source); sym=1 centres the source across y = 0 and mirrors its left half onto its right before step 1, so any model
 comes out symmetric; bake_from=<object> bakes the maps from another object (a high) with the same shift and mirror, its
 normal map from its own surface when it has none. On the Ironstriders man (LOD1 sym=1 bake_from=LOD0): 7778 verts,
 the high's face and skin, no ORM (the high has none).
@@ -85,6 +86,8 @@ def build(src, out, log=print, **opt):
     SYMO = int(OPT.get('sym', 0))  # (1: the source centred across y = 0 and its left half (+y) mirrored onto its right first)
     BFROM = OPT.get('bake_from') or None  # (an object to bake the maps from instead of the source, e.g. the high; its normal
     # map is baked from its own surface when it has none)
+    PROXY = int(OPT.get('proxy', 0))  # (n: a source over n vertices cut from a copy decimated to about n, for speed; the
+    # maps still baked from the full source (or bake_from); 0 off)
     MINV = 4
     LEVELS = int(OPT.get('levels', 0))  # (0: even layers every h; n: levelled layers, level 0 the measurements, 1..n the fill)
     MAXLEVEL = int(OPT.get('maxlevel', LEVELS))  # (build with the layers up to this level only)
@@ -117,6 +120,7 @@ def build(src, out, log=print, **opt):
     src = SRC if not isinstance(SRC, str) else bpy.data.objects[SRC]
     bfrom = bpy.data.objects[BFROM] if BFROM else src
     TEMP = []
+    PROXIED = False
     if SYMO:
         # (a symmetric copy, world space: centred on y = 0 by the source's mean, then its left half mirrored onto its right
         # with its UVs, as Ironstriders' sym-base.py; a bake_from object gets the same shift and mirror, so both line up)
@@ -141,6 +145,32 @@ def build(src, out, log=print, **opt):
         src = symcopy(src)
         bfrom = symcopy(bfrom) if BFROM else src
         log('symmetrized', src0.name, 'centred by', round(-cy * 1000, 2), 'mm', '(and ' + BFROM + ')' if BFROM else '')
+    if PROXY and len(src.data.vertices) > PROXY:
+        # (the cuts walk every edge in plain Python, so their time grows with the source's density; a decimated copy is
+        # cut instead, kept symmetric when sym is on, and the full source stays the bake's)
+        full = src
+        c = src.copy()
+        c.data = src.data.copy()
+        scene.collection.objects.link(c)
+        c.data.transform(src.matrix_world)
+        c.matrix_world = Matrix.Identity(4)
+        dm = c.modifiers.new('layerform-proxy', 'DECIMATE')
+        dm.decimate_type = 'COLLAPSE'
+        dm.ratio = PROXY / len(src.data.vertices)
+        if SYMO:
+            dm.use_symmetry = True
+            dm.symmetry_axis = 'Y'
+        dg = bpy.context.evaluated_depsgraph_get()
+        pm = bpy.data.meshes.new_from_object(c.evaluated_get(dg))
+        c.modifiers.clear()
+        old = c.data
+        c.data = pm
+        if old.users == 0:
+            bpy.data.meshes.remove(old)
+        TEMP.append(c)
+        src = c
+        PROXIED = True
+        log('proxy:', len(full.data.vertices), 'verts cut as', len(pm.vertices), '(baked from', bfrom.name + ')')
     bm = bmesh.new()
     if SMOOTH:
         # (the surface the low-poly implies: the source subdivided smooth, sliced instead of its facets, so the rings come
@@ -1225,8 +1255,8 @@ def build(src, out, log=print, **opt):
         for n_ in mat.node_tree.nodes:
             if n_.type == 'TEX_IMAGE':
                 n_.image = newimg[role[n_.name]]
-        if BFROM and 'normal' not in newimg:
-            # (a bake source with no normal map - a high: its own surface baked into one, wired into the new material)
+        if (BFROM or PROXIED) and 'normal' not in newimg:
+            # (a bake source other than the cut one with no normal map - a high: its own surface baked into one, wired in)
             newimg['normal'] = img(f'{MAT}_normal', True, (0.5, 0.5, 1, 1))
             nt_ = mat.node_tree
             tn = nt_.nodes.new('ShaderNodeTexImage')
